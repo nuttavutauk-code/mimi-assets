@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import * as XLSX from "xlsx";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
+import { findImportConflicts } from "@/lib/import-conflicts";
 
 // Helper: แปลงวันที่จาก Excel
 const parseDate = (value: any): Date | null => {
@@ -168,6 +169,15 @@ export async function POST(req: Request) {
         }
       }
     }
+
+    // 6b. ตรวจกับข้อมูลที่มีอยู่แล้วใน DB (กัน import ซ้ำ / import ข้อมูลเก่าไปทับสถานะปัจจุบัน)
+    const importGroups = new Map(
+      [...barcodeGroups].map(([bc, txs]) => [
+        bc,
+        txs.map((tx) => ({ rowNum: tx.rowNum, inStockDate: tx.inStockDate, outDate: parseDate(tx.rawRow["Out Date"]) })),
+      ])
+    );
+    validationErrors.push(...(await findImportConflicts(prisma, importGroups)));
 
     // ถ้ามี validation error ให้หยุด
     if (validationErrors.length > 0) {
