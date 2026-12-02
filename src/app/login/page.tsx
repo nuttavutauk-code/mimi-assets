@@ -167,7 +167,7 @@ export default function LoginPage() {
 
         {/* Version */}
         <p className="text-center text-xs text-muted-foreground mt-4">
-          v1.0.71 MiMi-Assets
+          v1.0.72 MiMi-Assets
         </p>
       </div>
     </div>
