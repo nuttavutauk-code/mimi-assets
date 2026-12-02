@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import * as XLSX from "xlsx";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
 import { findImportConflicts } from "@/lib/import-conflicts";
+import { isSecuritySetAsset } from "@/lib/security-set";
 
 // Helper: แปลงวันที่จาก Excel
 const parseDate = (value: any): Date | null => {
@@ -170,14 +171,26 @@ export async function POST(req: Request) {
       }
     }
 
+    // 6a. แยกว่า Barcode ไหนเป็น Security Set (CONTROLBOX / Security Type C) → ต้องลงตารางรอง SecuritySetTransaction
+    const securityBarcodes = new Set<string>();
+    for (const [barcode, transactions] of barcodeGroups) {
+      const kinds = new Set(transactions.map((tx) => isSecuritySetAsset(tx.assetName)));
+      if (kinds.size > 1) {
+        validationErrors.push(`Barcode "${barcode}" มีทั้ง Asset ปกติและ Security Set ปนกัน (Row ${transactions.map((t) => t.rowNum).join(", ")})`);
+        continue;
+      }
+      if (kinds.has(true)) securityBarcodes.add(barcode);
+    }
+
     // 6b. ตรวจกับข้อมูลที่มีอยู่แล้วใน DB (กัน import ซ้ำ / import ข้อมูลเก่าไปทับสถานะปัจจุบัน)
-    const importGroups = new Map(
-      [...barcodeGroups].map(([bc, txs]) => [
-        bc,
-        txs.map((tx) => ({ rowNum: tx.rowNum, inStockDate: tx.inStockDate, outDate: parseDate(tx.rawRow["Out Date"]) })),
-      ])
-    );
-    validationErrors.push(...(await findImportConflicts(prisma, importGroups)));
+    const assetGroups = new Map<string, { rowNum: number; inStockDate: Date | null; outDate: Date | null }[]>();
+    const securityGroups = new Map<string, { rowNum: number; inStockDate: Date | null; outDate: Date | null }[]>();
+    for (const [bc, txs] of barcodeGroups) {
+      const mapped = txs.map((tx) => ({ rowNum: tx.rowNum, inStockDate: tx.inStockDate, outDate: parseDate(tx.rawRow["Out Date"]) }));
+      (securityBarcodes.has(bc) ? securityGroups : assetGroups).set(bc, mapped);
+    }
+    validationErrors.push(...(await findImportConflicts(prisma, assetGroups, "asset")));
+    validationErrors.push(...(await findImportConflicts(prisma, securityGroups, "security")));
 
     // ถ้ามี validation error ให้หยุด
     if (validationErrors.length > 0) {
@@ -218,7 +231,64 @@ export async function POST(req: Request) {
     let skippedAssets = 0;
     const insertErrors: string[] = [];
 
+    let insertedSecurity = 0;
+
     for (const [barcode, transactions] of barcodeGroups) {
+      // ===== Security Set → ตารางรอง (SecuritySetTransaction) และไม่สร้างแถวในตาราง Asset =====
+      if (securityBarcodes.has(barcode)) {
+        for (const tx of transactions) {
+          const row = tx.rawRow;
+          try {
+            await prisma.securitySetTransaction.create({
+              data: {
+                docCode: legacyDoc.docCode,
+                documentId: legacyDoc.id,
+                barcode,
+                assetName: tx.assetName,
+                size: safeString(row["Size"]),
+                grade: safeString(row["Grade"]),
+                startWarranty: safeString(row["Start Warranty"]),
+                endWarranty: safeString(row["End Warranty"]),
+                cheilPO: safeString(row["Cheil PO"]),
+                warehouseIn: safeString(row["Warehouse"]),
+                inStockDate: tx.inStockDate,
+                unitIn: safeInt(row["Unit In"]),
+                fromVendor: safeString(row["From Vendor"]),
+                mcsCodeIn: safeString(row["MCS Code (In)"]),
+                fromShop: safeString(row["From Shop"]),
+                remarkIn: safeString(row["Remark IN"]),
+                outDate: parseDate(row["Out Date"]),
+                unitOut: safeInt(row["Unit Out"]),
+                toVendor: safeString(row["To Vendor"]),
+                status: safeString(row["Status"]),
+                mcsCodeOut: safeString(row["MCS Code (Out)"]),
+                toShop: safeString(row["To Shop"]),
+                remarkOut: safeString(row["Remark OUT"]),
+                assetStatus: safeString(row["Asset Status"]) || "USED",
+                balance: safeInt(row["Balance"]) ?? (tx.hasOut ? 0 : 1),
+                wkOut: safeString(row["WK OUT"]),
+                wkIn: safeString(row["WK IN"]),
+                wkOutForRepair: safeString(row["WK OUT for Repair"]),
+                wkInForRepair: safeString(row["WK IN for Repair"]),
+                newInStock: safeString(row["New In Stock"]),
+                refurbishedInStock: safeString(row["Refurbished Instock"]),
+                borrow: safeString(row["Borrow"]),
+                return: safeString(row["Return"]),
+                repair: safeString(row["Repair"]),
+                outToRentalWarehouse: safeString(row["Out to Rental WH"]),
+                inToRentalWarehouse: safeString(row["In to Rental WH"]),
+                discarded: safeString(row["Discarded"]),
+                adjustError: safeString(row["Adjust Error"]),
+              },
+            });
+            insertedSecurity++;
+          } catch (err: any) {
+            insertErrors.push(`Row ${tx.rowNum}: ${err.message || "Unknown error"}`);
+          }
+        }
+        continue;
+      }
+
       for (const tx of transactions) {
         const row = tx.rawRow;
 
@@ -313,12 +383,13 @@ export async function POST(req: Request) {
     }
 
     const { userId: auditUserId, username: auditUsername, userRole: auditUserRole } = getSessionUser(session);
-    await writeAuditLog({ userId: auditUserId, username: auditUsername, userRole: auditUserRole, action: AuditAction.DATABASE_IMPORT, entity: "AssetTransactionHistory", detail: { insertedTransactions, insertedAssets, skippedAssets }, req });
+    await writeAuditLog({ userId: auditUserId, username: auditUsername, userRole: auditUserRole, action: AuditAction.DATABASE_IMPORT, entity: "AssetTransactionHistory", detail: { insertedTransactions, insertedSecurity, insertedAssets, skippedAssets }, req });
 
     return NextResponse.json({
       success: true,
-      message: `นำเข้าสำเร็จ! Transaction: ${insertedTransactions} รายการ, Asset: ${insertedAssets} รายการ${skippedAssets > 0 ? ` (ข้าม ${skippedAssets} รายการที่มีอยู่แล้ว)` : ""}`,
+      message: `นำเข้าสำเร็จ! Transaction: ${insertedTransactions} รายการ, Security Set: ${insertedSecurity} รายการ, Asset: ${insertedAssets} รายการ${skippedAssets > 0 ? ` (ข้าม ${skippedAssets} รายการที่มีอยู่แล้ว)` : ""}`,
       insertedTransactions,
+      insertedSecurity,
       insertedAssets,
       skippedAssets,
       totalBarcodes: barcodeGroups.size,

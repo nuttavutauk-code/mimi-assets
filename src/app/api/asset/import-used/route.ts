@@ -5,22 +5,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import prisma from "@/lib/prisma";
+import { isSecuritySetAsset } from "@/lib/security-set";
 import * as XLSX from "xlsx";
-
-// ✅ รายชื่อ Asset ที่ต้องบันทึกลงตารางรอง (SecuritySetTransaction)
-const SECURITY_SET_NAMES = [
-    "CONTROLBOX 6 PORT (M-6000BS) with power cable",
-    "CONTROLBOX 5 PORT (M-5000L) with power cable",
-    "Security Type C Ver.7.1",
-    "Security Type C Ver.7.0",
-];
-
-// ฟังก์ชันเช็คว่าเป็น Security Set หรือไม่
-const isSecuritySetAsset = (assetName: string): boolean => {
-    return SECURITY_SET_NAMES.some(name =>
-        assetName.toLowerCase().trim() === name.toLowerCase().trim()
-    );
-};
 
 // ✅ ฟังก์ชันแปลงวันที่ให้เป็น DD/MM/YYYY string
 function formatDateToDDMMYYYY(dateValue: any): string | null {

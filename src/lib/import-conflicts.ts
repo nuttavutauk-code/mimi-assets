@@ -16,21 +16,28 @@ export const dayKey = (d: Date | null): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+// table: "asset" = AssetTransactionHistory (ตารางหลัก), "security" = SecuritySetTransaction (ตารางรอง)
 export async function findImportConflicts(
-  prisma: Pick<PrismaClient, "assetTransactionHistory">,
-  groups: Map<string, ImportTx[]>
+  prisma: Pick<PrismaClient, "assetTransactionHistory" | "securitySetTransaction">,
+  groups: Map<string, ImportTx[]>,
+  table: "asset" | "security" = "asset"
 ): Promise<string[]> {
   const errors: string[] = [];
 
   const existingByBarcode = new Map<string, { inStockDate: Date | null; outDate: Date | null }[]>();
   const allBarcodes = [...groups.keys()];
   for (let i = 0; i < allBarcodes.length; i += 1000) {
-    const rows = await prisma.assetTransactionHistory.findMany({
+    const args = {
       where: { barcode: { in: allBarcodes.slice(i, i + 1000) } },
       select: { barcode: true, inStockDate: true, outDate: true },
-      orderBy: { id: "asc" },
-    });
+      orderBy: { id: "asc" as const },
+    };
+    const rows: { barcode: string | null; inStockDate: Date | null; outDate: Date | null }[] =
+      table === "security"
+        ? await prisma.securitySetTransaction.findMany(args)
+        : await prisma.assetTransactionHistory.findMany(args);
     for (const r of rows) {
+      if (!r.barcode) continue;
       if (!existingByBarcode.has(r.barcode)) existingByBarcode.set(r.barcode, []);
       existingByBarcode.get(r.barcode)!.push({ inStockDate: r.inStockDate, outDate: r.outDate });
     }

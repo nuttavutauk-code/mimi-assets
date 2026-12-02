@@ -2,19 +2,12 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isSecuritySetAsset } from "@/lib/security-set";
 import * as XLSX from "xlsx";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
 
 // ✅ ขนาด Batch (ปรับได้ตามความเหมาะสม)
 const BATCH_SIZE = 500;
-
-// ✅ รายชื่อ Asset ที่ต้องบันทึกลงตารางรอง (SecuritySetTransaction)
-const SECURITY_SET_NAMES = [
-  "CONTROLBOX 6 PORT (M-6000BS) with power cable",
-  "CONTROLBOX 5 PORT (M-5000L) with power cable",
-  "Security Type C Ver.7.1",
-  "Security Type C Ver.7.0",
-];
 
 // ✅ ฟังก์ชันคำนวณ Week Number (ตามสูตร Excel: WEEKNUM(date, 15) = ISO Week เริ่มวันจันทร์)
 // Output Format: "2025 WK 11"
@@ -26,13 +19,6 @@ function getWeekNumber(date: Date): string {
   const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
   return `${d.getUTCFullYear()} WK ${weekNo.toString().padStart(2, "0")}`;
 }
-
-// ฟังก์ชันเช็คว่าเป็น Security Set หรือไม่
-const isSecuritySetAsset = (assetName: string): boolean => {
-  return SECURITY_SET_NAMES.some(name =>
-    assetName.toLowerCase().trim() === name.toLowerCase().trim()
-  );
-};
 
 export async function POST(req: Request) {
   try {
