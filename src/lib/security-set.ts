@@ -12,3 +12,6 @@ const normalize = (s: string) => s.replace(/ /g, " ").replace(/\s+/g, " ").trim
 const NORMALIZED = new Set(SECURITY_SET_NAMES.map(normalize));
 
 export const isSecuritySetAsset = (assetName: string): boolean => NORMALIZED.has(normalize(assetName));
+
+// CONTROLBOX (มี Barcode รายตัว) เก็บใน SecuritySetTransaction — เทียบแบบไม่สนตัวพิมพ์
+export const isControlboxName = (name: string | null | undefined): boolean => !!name && /controlbox/i.test(name);

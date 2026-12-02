@@ -23,6 +23,7 @@ export async function GET(req: Request) {
     const excludeAssigned = searchParams.get("excludeAssigned") === "true"; // ✅ exclude barcode ที่ admin assign แล้ว
     const assetName = (searchParams.get("assetName") || "").trim(); // ✅ filter ตามชื่อ asset (ตรงสเปก)
     const isSecuritySet = searchParams.get("isSecuritySet") === "true"; // ✅ CONTROLBOX/Security
+    const includeSecurity = searchParams.get("includeSecurity") === "true"; // ✅ Transfer: รวม CONTROLBOX (SecuritySetTransaction) ด้วย
     const excludePickTaskId = searchParams.get("excludePickTaskId"); // ✅ ตอน edit-barcode: ไม่นับ task ตัวเองเป็น assigned
 
     // ✅ Helper: หา barcode ที่ถูก assign ค้างใน PickAssetTask อื่น
@@ -139,6 +140,24 @@ export async function GET(req: Request) {
       for (const t of transactions) {
         if (assignedSet.has(t.barcode)) continue;
         uniqueBarcodes.push({ barcode: t.barcode, assetName: t.assetName, size: t.size, grade: t.grade });
+      }
+
+      // ✅ Transfer: CONTROLBOX อยู่ใน SecuritySetTransaction → รวมผลค้นหาด้วย
+      if (includeSecurity && query) {
+        const secRows = await prisma.securitySetTransaction.findMany({
+          where: {
+            warehouseIn: warehouse,
+            barcode: { startsWith: query, mode: "insensitive" },
+          },
+          select: { barcode: true, assetName: true, balance: true },
+          orderBy: [{ barcode: "asc" }, { id: "desc" }],
+          distinct: ["barcode"],
+          take: 50,
+        });
+        for (const t of secRows) {
+          if (!t.barcode || t.balance !== 1 || assignedSet.has(t.barcode)) continue;
+          uniqueBarcodes.push({ barcode: t.barcode, assetName: t.assetName, size: null, grade: null });
+        }
       }
 
       return NextResponse.json({ assets: uniqueBarcodes.slice(0, 50) }, { status: 200 });

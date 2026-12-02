@@ -9,6 +9,7 @@ import type { Prisma } from "@prisma/client";
 import { resolveOriginalAssetStatus } from "@/lib/assetStatus";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
 import { getWkOutColumnsWritten } from "@/lib/wkOut";
+import { isControlboxName } from "@/lib/security-set";
 
 // ✅ ฟังก์ชันคำนวณ Week Number
 function getWeekNumber(date: Date): string {
@@ -102,7 +103,7 @@ export async function POST(req: NextRequest) {
 
         // Branch: pending → assign barcode ครั้งแรก (ไม่มี barcode เดิม)
         if (pickTask.status === "pending") {
-            const isControlbox = pickTask.assetName.includes("CONTROLBOX");
+            const isControlbox = isControlboxName(pickTask.assetName);
 
             if (isControlbox) {
                 const latest = await prisma.securitySetTransaction.findFirst({
@@ -167,7 +168,7 @@ export async function POST(req: NextRequest) {
             });
         }
 
-        const isControlbox = pickTask.assetName.includes("CONTROLBOX");
+        const isControlbox = isControlboxName(pickTask.assetName);
 
         // ✅ Branch: status === "picking" → ยังไม่มี OUT transaction (admin assign แล้ว picker ยังไม่ confirm)
         //          แค่ตรวจ barcode ใหม่ + update task.barcode
@@ -305,6 +306,18 @@ export async function POST(req: NextRequest) {
                 return NextResponse.json({ success: false, message: "Barcode ถูกใช้งานอยู่ใน task อื่น" }, { status: 400 });
             }
 
+            // เอกสาร transfer: ถ้าโกดังปลายทางรับ/ปฏิเสธไปแล้ว ห้ามแก้ (เหมือน Asset ปกติ)
+            const secTransferTask = await prisma.transferReceiveTask.findFirst({
+                where: { pickAssetTaskId: Number(pickTaskId) },
+                select: { id: true, status: true },
+            });
+            if (secTransferTask && secTransferTask.status !== "pending") {
+                return NextResponse.json(
+                    { success: false, message: "ไม่สามารถแก้ไขได้ เนื่องจากโกดังปลายทางรับ/ปฏิเสธของรายการนี้ไปแล้ว" },
+                    { status: 400 }
+                );
+            }
+
             // คอลัมน์ WK ที่ขา OUT ของเอกสารนี้เขียนไว้ (ตาม documentType / otherActivity เหมือนตอน Complete)
             const wkColumns = getWkOutColumnsWritten(
                 pickTask.document.documentType,
@@ -365,6 +378,14 @@ export async function POST(req: NextRequest) {
                 });
 
                 docVersion = await bumpDocumentVersion(tx, pickTask.documentId);
+
+                // Transfer: ให้โกดังปลายทางรอรับ Barcode ใหม่
+                if (secTransferTask) {
+                    await tx.transferReceiveTask.update({
+                        where: { id: secTransferTask.id },
+                        data: { barcode: newBarcode },
+                    });
+                }
             });
 
             const { userId, username, userRole } = getSessionUser(session);

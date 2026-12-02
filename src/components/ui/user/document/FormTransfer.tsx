@@ -119,7 +119,7 @@ const FormTransfer = ({ mode = "user" }: { mode?: FormMode }) => {
       setAssets(p => p.map(a => a.id === rowId ? { ...a, name: "", size: "" } : a));
     }
     
-    const res = await fetch(`/api/asset/searchByBarcode?query=${encodeURIComponent(q)}&balanceFilter=1&warehouse=${encodeURIComponent(userVendor)}`); const json = await res.json();
+    const res = await fetch(`/api/asset/searchByBarcode?query=${encodeURIComponent(q)}&balanceFilter=1&warehouse=${encodeURIComponent(userVendor)}&includeSecurity=true`); const json = await res.json();
     const barcodes = json.assets || []; setBarcodeSearchResults(barcodes); setShowBarcodeDropdown(p => ({ ...p, [rowId]: true }));
   };
   const debouncedBarcode = useMemo(() => debounce(fetchBarcodes, 300), [userVendor]);

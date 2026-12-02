@@ -7,6 +7,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
 import { resolveOriginalAssetStatus } from "@/lib/assetStatus";
+import { isControlboxName } from "@/lib/security-set";
 
 // ✅ ฟังก์ชันคำนวณ Week Number
 function getWeekNumber(date: Date): string {
@@ -109,7 +110,37 @@ export async function POST(req: NextRequest) {
                     where: { id: taskId },
                 });
 
-                if (task) {
+                if (task && isControlboxName(task.assetName)) {
+                    // ✅ CONTROLBOX: ขาเข้าโกดังปลายทางบันทึกลง SecuritySetTransaction (ตารางเดียวกับขาออก)
+                    let remarkIn = "ย้ายระหว่างโกดัง";
+                    if (document.operation) {
+                        remarkIn = document.operation === "อื่นๆ" && document.otherDetail ? document.otherDetail : document.operation;
+                    }
+                    const lastSec = await prisma.securitySetTransaction.findFirst({
+                        where: { barcode: task.barcode },
+                        orderBy: { id: "desc" },
+                        select: { assetName: true, assetStatus: true },
+                    });
+                    await prisma.securitySetTransaction.create({
+                        data: {
+                            docCode: document.docCode,
+                            documentId: document.id,
+                            barcode: task.barcode,
+                            assetName: lastSec?.assetName || task.assetName,
+                            warehouseIn: task.toWarehouse,
+                            inStockDate: new Date(),
+                            unitIn: 1,
+                            fromVendor: task.fromWarehouse,
+                            mcsCodeIn: "-",
+                            fromShop: task.fromWarehouse,
+                            remarkIn,
+                            assetStatus: lastSec?.assetStatus || "-",
+                            balance: 1,
+                            wkInForRepair: getWeekNumber(new Date()),
+                        },
+                    });
+                    transactionsCreated++;
+                } else if (task) {
                     // ดึงข้อมูล Asset จาก Asset table
                     const assetData = await prisma.asset.findUnique({
                         where: { barcode: task.barcode },
@@ -168,7 +199,29 @@ export async function POST(req: NextRequest) {
                     where: { id: taskId },
                 });
 
-                if (task) {
+                if (task && isControlboxName(task.assetName)) {
+                    // ✅ CONTROLBOX: revert ขาออกใน SecuritySetTransaction (ของกลับไปอยู่โกดังต้นทาง)
+                    const outSec = await prisma.securitySetTransaction.findFirst({
+                        where: { documentId: document.id, barcode: task.barcode, balance: 0 },
+                        orderBy: { id: "desc" },
+                    });
+                    if (outSec) {
+                        await prisma.securitySetTransaction.update({
+                            where: { id: outSec.id },
+                            data: {
+                                balance: 1,
+                                outDate: null,
+                                unitOut: null,
+                                toVendor: null,
+                                status: null,
+                                mcsCodeOut: null,
+                                toShop: null,
+                                remarkOut: `ปฏิเสธ: ${rejectReason || "-"}`,
+                                wkOutForRepair: null,
+                            },
+                        });
+                    }
+                } else if (task) {
                     // หา Transaction ขาออกที่สร้างตอน Picker ต้นทางกดบันทึก
                     // และ revert balance กลับเป็น 1 (ของกลับไปอยู่โกดังต้นทาง)
                     const outTransaction = await prisma.assetTransactionHistory.findFirst({

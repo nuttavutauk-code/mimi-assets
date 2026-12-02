@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isControlboxName } from "@/lib/security-set";
 
 export async function GET(req: NextRequest) {
     try {
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
         }
 
         // เช็คว่าเป็น CONTROLBOX หรือไม่
-        const isControlbox = assetName?.includes("CONTROLBOX");
+        const isControlbox = isControlboxName(assetName);
 
         if (isControlbox) {
             const securityWhere: any = {

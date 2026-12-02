@@ -8,6 +8,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
 import { getWkDataForOutTransaction } from "@/lib/wkOut";
+import { isControlboxName } from "@/lib/security-set";
 
 // ✅ ฟังก์ชันคำนวณ Week Number (ตามสูตร Excel: WEEKNUM(date, 15) = ISO Week เริ่มวันจันทร์)
 // Output Format: "2025 WK 11"
@@ -116,7 +117,7 @@ export async function POST(req: NextRequest) {
         for (const task of activeTasks) {
             if (task.assetName.includes("Security Type C")) continue;
             if (!task.barcode) continue;
-            const isControlbox = task.assetName.includes("CONTROLBOX");
+            const isControlbox = isControlboxName(task.assetName);
             if (isControlbox) {
                 const latest = await prisma.securitySetTransaction.findFirst({
                     where: { barcode: task.barcode },
@@ -141,7 +142,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json(
                 {
                     success: false,
-                    message: `Barcode บางรายการไม่พร้อมใช้งานแล้ว กรุณาให้ Admin แก้ไข`,
+                    message: `Barcode บางรายการไม่พร้อมใช้งานแล้ว กรุณาให้ Admin แก้ไข: ${preCheckErrors.map((e) => e.barcode).join(", ")}`,
                     invalidBarcodes: preCheckErrors,
                 },
                 { status: 409 }
@@ -309,7 +310,7 @@ export async function POST(req: NextRequest) {
             }
 
             // ✅ เช็คว่าเป็น CONTROLBOX หรือไม่
-            const isControlbox = task.assetName.includes("CONTROLBOX");
+            const isControlbox = isControlboxName(task.assetName);
 
             // ✅ กำหนด Remark OUT
             let remarkOut = "-";
@@ -363,6 +364,23 @@ export async function POST(req: NextRequest) {
                 });
 
                 transactionsUpdated++;
+
+                // ✅ Transfer: CONTROLBOX ก็ต้องรอโกดังปลายทางรับเหมือน Asset ปกติ (เดิมข้ามไป ของหายจากระบบ)
+                if (document.documentType === "transfer") {
+                    await prisma.transferReceiveTask.create({
+                        data: {
+                            documentId: document.id,
+                            pickAssetTaskId: task.id,
+                            barcode,
+                            assetName: task.assetName,
+                            size: task.size,
+                            grade: task.grade,
+                            fromWarehouse: task.warehouse,
+                            toWarehouse: task.shopName || "",
+                            status: "pending",
+                        },
+                    });
+                }
                 continue;
             }
 
