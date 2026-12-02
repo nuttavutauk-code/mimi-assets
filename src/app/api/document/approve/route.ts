@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog, AuditAction, getSessionUser } from "@/lib/audit-log";
+import { findReturnBarcodeErrors } from "@/lib/return-guard";
 
 // ประเภทเอกสารที่ต้องผ่าน Pick Asset (1-8) - ขาออกอย่างเดียว
 const NEEDS_PICK_ASSET_TYPES = [
@@ -856,6 +857,28 @@ export async function POST(req: NextRequest) {
             if (validationError) {
                 return NextResponse.json(
                     { success: false, message: validationError },
+                    { status: 400 }
+                );
+            }
+        }
+
+        // ✅ 5c. ใบคืน: Barcode ที่รับคืนต้อง "ออกไปแล้ว" ในระบบ (กันแถวมีของซ้อน แล้วขาออกที่ยืนยันทีหลังไปลงแถวรับคืน)
+        if (document.documentType === "return" || document.documentType === "returnasset") {
+            const docShops = await prisma.documentShop.findMany({
+                where: { documentId },
+                include: { assets: true, securitySets: true },
+            });
+            const assetBarcodes = docShops.flatMap((s) => s.assets.map((a) => a.barcode).filter((b): b is string => !!b));
+            // ตรงกับ createDirectTransactions: เฉพาะ CONTROLBOX ที่มี Barcode ถูกบันทึกเป็นรายตัว
+            const securityBarcodes = docShops.flatMap((s) =>
+                s.securitySets
+                    .filter((sec) => sec.qty > 0 && sec.name.includes("CONTROLBOX") && sec.barcode)
+                    .map((sec) => sec.barcode as string)
+            );
+            const returnErrors = await findReturnBarcodeErrors(prisma, assetBarcodes, securityBarcodes);
+            if (returnErrors.length > 0) {
+                return NextResponse.json(
+                    { success: false, message: returnErrors.join("\n"), errors: returnErrors },
                     { status: 400 }
                 );
             }
