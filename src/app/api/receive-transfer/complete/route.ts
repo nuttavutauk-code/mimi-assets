@@ -90,6 +90,14 @@ export async function POST(req: NextRequest) {
         for (const taskData of tasks) {
             const { id: taskId, status, rejectReason, assetImageUrl } = taskData;
 
+            // ✅ ประมวลผลเฉพาะ Task ที่ยัง pending ใน DB (หน้าเว็บส่งมาทุกรายการ รวมที่รับ/ปฏิเสธไปแล้ว
+            //    ถ้าไม่กันไว้ จะสร้างขาเข้าซ้ำเมื่อเอกสารมีงานรับเพิ่มทีหลัง)
+            const current = await prisma.transferReceiveTask.findUnique({
+                where: { id: taskId },
+                select: { status: true, documentId: true },
+            });
+            if (!current || current.documentId !== Number(documentId) || current.status !== "pending") continue;
+
             // อัปเดต Task
             await prisma.transferReceiveTask.update({
                 where: { id: taskId },

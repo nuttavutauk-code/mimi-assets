@@ -240,6 +240,15 @@ async function validateAssignedBarcodes(
     return null;
 }
 
+// หาชื่อ Asset จาก Barcode (CONTROLBOX อยู่ใน SecuritySetTransaction, อื่นๆ อยู่ใน AssetTransactionHistory)
+async function findAssetNameByBarcode(barcode: string): Promise<string | null> {
+    const query = { where: { barcode }, orderBy: { id: "desc" as const }, select: { assetName: true } };
+    const row =
+        (await prisma.securitySetTransaction.findFirst(query)) ||
+        (await prisma.assetTransactionHistory.findFirst(query));
+    return row?.assetName || null;
+}
+
 // ฟังก์ชันสร้าง Pick Asset Tasks (สำหรับลำดับ 1-8)
 async function createPickAssetTasks(documentId: number, assigned?: AssignedBarcodesPayload): Promise<number> {
     const document = await prisma.document.findUnique({
@@ -270,6 +279,16 @@ async function createPickAssetTasks(documentId: number, assigned?: AssignedBarco
         // สร้าง Tasks สำหรับ Assets
         for (let assetIdx = 0; assetIdx < shop.assets.length; assetIdx++) {
             const asset = shop.assets[assetIdx];
+
+            // ✅ Transfer: ชื่อ Asset ว่าง → เติมจาก Barcode (ถ้าว่าง ระบบแยก CONTROLBOX ไม่ได้ แล้ว Picker จะบันทึกไม่ผ่าน)
+            if (isTransfer && asset.barcode && !asset.name.trim()) {
+                const name = await findAssetNameByBarcode(asset.barcode);
+                if (name) {
+                    asset.name = name;
+                    await prisma.documentAsset.update({ where: { id: asset.id }, data: { name } });
+                }
+            }
+
             // ✅ ดึง barcode pool ที่ admin assign ไว้ของ DocumentAsset นี้
             const assignedRow = !isTransfer
                 ? assigned?.assetBarcodes?.find((b) => b.shopIndex === shopIdx && b.assetIndex === assetIdx)
@@ -477,13 +496,15 @@ async function createDirectTransactions(documentId: number): Promise<{ created: 
 
     if (!sourceShop) return { created: 0, updated: 0, notFound: [], securityCreated: 0 };
 
+    // โกดังที่รับของคืน (ใช้ทั้ง Asset และ Security Set): คืนจากการยืม = โกดังปลายทางที่เลือก, อื่นๆ = Vendor ของผู้ทำเอกสาร
+    const isBorrowReturn = document.returnCondition === "from_borrow" || document.returnCondition === "from_borrow_security";
+    const effectiveWarehouseIn = isBorrowReturn && document.destinationWarehouse
+        ? document.destinationWarehouse
+        : documentCreator?.vendor || null;
+
     // For return/returnasset: iterate ALL shops (multi-shop support)
     if (document.documentType === "returnasset" || document.documentType === "return") {
         const wkColumn = getWkColumnForDocumentType(document.documentType, document.returnCondition);
-        const isBorrowReturn = document.returnCondition === "from_borrow" || document.returnCondition === "from_borrow_security";
-        const effectiveWarehouseIn = isBorrowReturn && document.destinationWarehouse
-            ? document.destinationWarehouse
-            : documentCreator?.vendor || null;
         for (const returnShop of document.shops) {
             for (const asset of returnShop.assets) {
                 if (!asset.barcode) continue;
@@ -702,7 +723,7 @@ async function createDirectTransactions(documentId: number): Promise<{ created: 
                                 barcode: security.barcode, // ✅ ใช้ barcode จาก form
 
                                 // ===== ขา IN (เก็บกลับเข้าโกดัง) =====
-                                warehouseIn: security.withdrawFor || null,
+                                warehouseIn: security.withdrawFor || effectiveWarehouseIn,
                                 inStockDate: shop.startInstallDate || currentDate,
                                 unitIn: 1,
                                 fromVendor: documentCreator?.vendor || null,
@@ -724,7 +745,7 @@ async function createDirectTransactions(documentId: number): Promise<{ created: 
                                     barcode: null,
 
                                     // ===== ขา IN (เก็บกลับเข้าโกดัง) =====
-                                    warehouseIn: security.withdrawFor || null,
+                                    warehouseIn: security.withdrawFor || effectiveWarehouseIn,
                                     inStockDate: shop.startInstallDate || currentDate,
                                     unitIn: 1,
                                     fromVendor: documentCreator?.vendor || null,
@@ -747,7 +768,7 @@ async function createDirectTransactions(documentId: number): Promise<{ created: 
                             barcode: null, // ไม่มี Barcode
 
                             // ===== ขา IN (เก็บกลับเข้าโกดัง) =====
-                            warehouseIn: security.withdrawFor || null,
+                            warehouseIn: security.withdrawFor || effectiveWarehouseIn,
                             inStockDate: sourceShop?.startInstallDate || currentDate,
                             unitIn: security.qty, // บันทึกจำนวนรวม
                             fromVendor: documentCreator?.vendor || null,

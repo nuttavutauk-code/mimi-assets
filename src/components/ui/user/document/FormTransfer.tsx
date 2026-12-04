@@ -113,14 +113,21 @@ const FormTransfer = ({ mode = "user" }: { mode?: FormMode }) => {
     });
   }, [dataLoaded, isEdit]);
 
-  const fetchBarcodes = async (q: string, rowId: number) => {
-    // ✅ ล้าง name และ size เมื่อกำลังค้นหาใหม่ (ยกเว้น approved/rejected)
-    if (docStatus !== "approved" && docStatus !== "rejected") {
-      setAssets(p => p.map(a => a.id === rowId ? { ...a, name: "", size: "" } : a));
+  const fetchBarcodes = async (q: string, rowId: number, isTyping = true) => {
+    // ✅ ล้าง name และ size เฉพาะตอนพิมพ์ Barcode ใหม่ (แค่คลิกช่องไม่ล้าง และไม่ล้างถ้าเลือกจากรายการไปแล้ว)
+    const canEdit = isTyping && docStatus !== "approved" && docStatus !== "rejected";
+    if (canEdit) {
+      setAssets(p => p.map(a => a.id === rowId && a.barcode === q ? { ...a, name: "", size: "" } : a));
     }
     
     const res = await fetch(`/api/asset/searchByBarcode?query=${encodeURIComponent(q)}&balanceFilter=1&warehouse=${encodeURIComponent(userVendor)}&includeSecurity=true`); const json = await res.json();
-    const barcodes = json.assets || []; setBarcodeSearchResults(barcodes); setShowBarcodeDropdown(p => ({ ...p, [rowId]: true }));
+    const barcodes = json.assets || [];
+    // ✅ พิมพ์/สแกน Barcode ครบตรงตัว → เติมชื่อให้เลย ไม่ต้องคลิกเลือกจากรายการ
+    const exact = canEdit ? barcodes.find((b: any) => b.barcode === q) : undefined;
+    if (exact) {
+      setAssets(p => p.map(a => a.id === rowId && a.barcode === q ? { ...a, name: exact.assetName, size: exact.size || "" } : a));
+    }
+    setBarcodeSearchResults(barcodes); setShowBarcodeDropdown(p => ({ ...p, [rowId]: true }));
   };
   const debouncedBarcode = useMemo(() => debounce(fetchBarcodes, 300), [userVendor]);
 
@@ -359,7 +366,7 @@ const FormTransfer = ({ mode = "user" }: { mode?: FormMode }) => {
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-3 relative">
                   <label className="block text-xs text-muted-foreground mb-1">Barcode</label>
-                  <Input value={asset.barcode || ""} onChange={(e) => { setAssets(p => p.map(a => a.id === asset.id ? { ...a, barcode: e.target.value } : a)); debouncedBarcode(e.target.value, asset.id); }} onFocus={() => { fetchBarcodes(asset.barcode || "", asset.id); }} onBlur={() => setTimeout(() => setShowBarcodeDropdown(p => ({ ...p, [asset.id]: false })), 200)} disabled={isReadOnly} placeholder="สแกน Barcode..." className="glass-input" />
+                  <Input value={asset.barcode || ""} onChange={(e) => { setAssets(p => p.map(a => a.id === asset.id ? { ...a, barcode: e.target.value } : a)); debouncedBarcode(e.target.value, asset.id); }} onFocus={() => { fetchBarcodes(asset.barcode || "", asset.id, false); }} onBlur={() => setTimeout(() => setShowBarcodeDropdown(p => ({ ...p, [asset.id]: false })), 200)} disabled={isReadOnly} placeholder="สแกน Barcode..." className="glass-input" />
                   {showBarcodeDropdown[asset.id] && barcodeSearchResults.length > 0 && <div className="absolute top-full left-0 z-20 mt-1 w-full bg-white border rounded-xl shadow-lg max-h-48 overflow-auto">{barcodeSearchResults.map(b => <div key={b.barcode} className="px-3 py-2 hover:bg-black/5 cursor-pointer text-sm" onClick={() => { setAssets(p => p.map(a => a.id === asset.id ? { ...a, barcode: b.barcode, name: b.assetName, size: b.size || "" } : a)); setShowBarcodeDropdown(p => ({ ...p, [asset.id]: false })); }}><span className="font-mono text-primary">{b.barcode}</span> - {b.assetName}</div>)}</div>}
                 </div>
                 <div className="sm:col-span-4"><label className="block text-xs text-muted-foreground mb-1">Asset Name</label><Input value={asset.name || ""} readOnly className="glass-input bg-black/5" /></div>
